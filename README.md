@@ -6,6 +6,7 @@ A mini app for [PLOC](https://www.ploc.co), the wine cellar app. It makes one PL
 - iCave is only read. Your PLOC rack changes after a preview, a confirmation and a backup.
 - Wines missing from PLOC are created with details from [chaisdoeuvre.fr](https://www.chaisdoeuvre.fr), which receives their names as searches.
 - Bottles that left iCave are removed from the rack, not consumed. Rows are added when the rack is too small.
+- Bottles that iCave received with the comment "Chais d'œuvre" get a purchase from that supplier, dated from the deposit, and an estimate from the shop when there is none. The stock does not change, and purchases from other suppliers are left alone.
 - Your iCave password is sent only to icave.eu and is never saved.
 
 Install: in PLOC, open *Mini apps*, add one, and paste `https://nlaveau.github.io/icave-sync/`.

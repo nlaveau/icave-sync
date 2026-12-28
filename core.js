@@ -27,6 +27,8 @@
     const colorIn = text => ["rouge", "blanc", "rosé"].find(c => norm(text).split(" ").includes(norm(c))) || "";
 
     // ---------- iCave ----------
+    /** The same wine in the cellar book and in the movements: iCave writes both names alike. */
+    const tagOf = (name, vintage, liters) => [norm(name), vintage || "", liters].join("|");
     /** One row of the iCave cellar book. Throws when something is not understood: a guess could move bottles. */
     function readRow(row) {
         const text = f => { const t = decode(row[f]); return t === "-" ? "" : t; };
@@ -40,7 +42,7 @@
         const robe = text("robe") || decode(String(row.robe_html ?? "").match(/data-content="([^"]*)"/)?.[1]);
         if (liters === null) throw bad("unknown bottle format");
         return {
-            key: String(row.reference), qty, name, appellation, cuvee, producer: text("producteur"), vintage: /^(19|20)\d\d$/.test(year) ? +year : null,
+            key: String(row.reference), tag: tagOf([appellation, cuvee, text("producteur")].join(" "), /^(19|20)\d\d$/.test(year) ? +year : null, liters), qty, name, appellation, cuvee, producer: text("producteur"), vintage: /^(19|20)\d\d$/.test(year) ? +year : null,
             volume: liters, robe, color: colorIn(robe), country: text("provenance_pays")
         };
     }
@@ -75,8 +77,8 @@
     }
 
     const DATA = "https://icave.eu/module/wwwicave/ajax?action=getCellarBookBootstrapTable&ajax=1&order=asc";
-    /** Signs in and reads the whole cellar book. `request` is sdk.network.request. The password is sent once, to icave.eu only. */
-    async function readAccount(request, email, password, progress = () => {}) {
+    /** Signs in and reads the whole cellar book. `request` is sdk.network.request. The password is sent once, to icave.eu only. `more(send)` can read other pages while signed in. */
+    async function readAccount(request, email, password, progress = () => {}, more = null) {
         const cookies = {};
         const ask = async options => {
             const res = await request(options);
@@ -107,7 +109,9 @@
             if (!page) throw new Error("iCave stopped answering. Nothing was changed.");
             pages.push(page);
         }
-        return readBook(pages);
+        const book = readBook(pages);
+        if (more) await more(o => ask({ ...o, headers: { ...o.headers, ...headers } }));
+        return book;
     }
 
     // ---------- Matching with PLOC ----------
@@ -181,7 +185,8 @@
             appellation: fields.appellation, places: (fields.region || "").split(",").map(s => s.trim()).filter(Boolean), color: colorIn(fields.type),
             grapes: fields.cepages || fields.cepage || "", degree: num(fields["degre d alcool"]), volume: volume(fields.format),
             drinkPeriod: window ? { from: +window[1], to: +window[2] } : null, apogee: peak ? { from: +peak[1], to: +peak[1] } : null,
-            service: range(fields["temperature de service"]), price: num(product.price) || null,
+            service: range(fields["temperature de service"]), price: num(product.price) >= 5 ? num(product.price) : null,   // less is a placeholder
+           
             url: "https://www.chaisdoeuvre.fr/products/" + product.handle
         };
     }
@@ -332,5 +337,5 @@
         }
     }
 
-    globalThis.IcaveSync = { norm, similarity, volume, decode, readRow, readAnswer, readBook, readAccount, DATA, candidates, certain, match, parseSheet, rankSheets, goodSheet, wineData, plan, slotsOf, layout, apply };
+    globalThis.IcaveSync = { norm, similarity, volume, decode, tagOf, readRow, readAnswer, readBook, readAccount, DATA, candidates, certain, match, parseSheet, rankSheets, goodSheet, wineData, plan, slotsOf, layout, apply };
 })();

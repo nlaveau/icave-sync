@@ -1,8 +1,8 @@
 (() => {
-    const S = globalThis.IcaveSync, demo = globalThis.IcaveDemo, api = demo ? demo.sdk : sdk;
-    const $ = id => document.getElementById(id), LINKS = "icave-sync.links", RACK = "icave-sync.rack";
+    const S = globalThis.IcaveSync, B = globalThis.IcaveBuys, demo = globalThis.IcaveDemo, api = demo ? demo.sdk : sdk;
+    const $ = id => document.getElementById(id), LINKS = "icave-sync.links", RACK = "icave-sync.rack", DEPOSITS = "icave-sync.deposits", PENDING = "icave-sync.pending";
     const wait = ms => new Promise(r => setTimeout(r, ms));
-    let cellar, lines = [], links = {}, ready = null;      // lines = [{ entry, options, choice, sure }]
+    let cellar, lines = [], links = {}, ready = null, moves = null, movesNote = "";      // lines = [{ entry, options, choice, sure }]
 
     const say = (text, bad) => { $("status").textContent = text; $("status").classList.toggle("warn", !!bad); };
     const show = id => { for (const s of ["start", "review", "preview", "done"]) $(s).hidden = s !== id; scrollTo(0, 0); };
@@ -45,11 +45,11 @@
     async function loadCellar() {
         const all = async name => (await api.cellar[name].getAll()).toArray();
         const wines = await all("wine");                    // alone first: this is what asks for the permission
-        const [owners, racks, formats, colors, countries, regions, appellations] = await Promise.all(["owner", "rack", "bottleFormat", "color", "country", "region", "appellation"].map(all));
+        const [owners, racks, formats, colors, countries, regions, appellations, orders, vendors] = await Promise.all(["owner", "rack", "bottleFormat", "color", "country", "region", "appellation", "order", "vendor"].map(all));
         const name = (list, id) => list.find(x => x.id === id)?.name || "";
         cellar = {
-            racks, lists: { owners, formats, colors, countries, regions, appellations },
-            wines: wines.map(w => ({ id: w.id, name: w.name || "", cuvee: w.cuvee, vintage: w.vintage || null, bottles: w.bottles || 0, owner: name(owners, w.ownerId), appellation: name(appellations, w.appellationId), volume: formats.find(f => f.id === w.bottleFormatId)?.volume }))
+            racks, orders, shops: new Set(vendors.filter(v => B.isShop(v.name)).map(v => v.id)), lists: { owners, formats, colors, countries, regions, appellations },
+            wines: wines.map(w => ({ id: w.id, name: w.name || "", cuvee: w.cuvee, vintage: w.vintage || null, bottles: w.bottles || 0, estimate: w.estimatePrice || 0, owner: name(owners, w.ownerId), appellation: name(appellations, w.appellationId), volume: formats.find(f => f.id === w.bottleFormatId)?.volume }))
         };
     }
     const wineOf = id => cellar.wines.find(w => w.id === id);
@@ -103,6 +103,43 @@
         show("review");
     }
 
+    // ---------- Purchases ----------
+    /** Reads the deposits commented "Chais d'œuvre". The rack can be synced without them, so an error is only said. */
+    async function readMoves(send) {
+        try {
+            const cache = await api.storage.get(DEPOSITS, {});
+            try { moves = await B.readDeposits(send, cache, say); } finally { await api.storage.set(DEPOSITS, cache); }
+            movesNote = moves.unread ? `${plural(moves.unread, "iCave deposit")} could not be opened: purchases may be missing.` : "";
+        } catch (e) { moves = null; movesNote = `Purchases are not checked: ${e.message}.`; }
+    }
+    /** Per wine of the plan: what the shop delivered, what to note, and the shop price when there is no estimate. */
+    async function purchases(plan, creations) {
+        const groups = new Map(), items = []; let asked = 0, silent = 0;
+        for (const { entry, options, choice } of moves ? lines : []) {
+            const ref = options[choice].id || "new:" + entry.key, g = groups.get(ref) || { ref, entry, tags: [], inside: 0 };
+            g.tags.push(entry.tag); g.inside += entry.qty; groups.set(ref, g);
+        }
+        for (const g of groups.values()) {
+            const delivered = B.deliveries(g.tags, moves.deposits); if (!delivered.length) continue;
+            const known = wineOf(g.ref), bottles = Math.max(known?.bottles || 0, plan.newStock[g.ref] || 0), todo = B.missing({ bottles, inside: g.inside }, cellar.orders.filter(o => o.wineId === g.ref), cellar.shops, delivered);
+            let price = null;
+            if (!(known ? known.estimate : creations[g.ref].estimatePrice) && silent < 3) {
+                say(`Looking for prices on chaisdoeuvre.fr: ${++asked}…`);
+                try { price = await findPrice(g.entry); } catch { silent++; }
+            }
+            if (todo.give.length + todo.add.length + todo.left || price) items.push({ ref: g.ref, inside: g.inside, delivered, price, todo });
+        }
+        return { items, silent };
+    }
+    async function findPrice(e) {
+        const seen = new Map();
+        for (const text of [`${e.producer} ${e.cuvee || e.appellation}`, `${e.appellation} ${e.cuvee} ${e.producer}`]) {
+            for (const p of demo ? demo.products : await search(`${text} ${e.vintage || ""}`.trim())) seen.set(p.handle, p);
+            const price = B.shopPrice(e, [...seen.values()]); if (price) return price;
+        }
+        return null;
+    }
+
     async function preview() {
         const rack = await api.cellar.rack.get($("rack").value);
         if (!rack) throw new Error("This rack is no longer in PLOC.");
@@ -114,20 +151,29 @@
             return { ref, qty: entry.qty };
         });
         const plan = S.plan(wanted, { rows: rack.rows, columns: rack.columns, slots: S.slotsOf(rack) }, stock, elsewhere);
-        ready = { rackId: rack.id, rackName: rack.name, seen: S.layout(rack), plan, creations };
+        const { items: buys, silent } = await purchases(plan, creations), steps = b => [...b.todo.give, ...b.todo.add], noted = buys.reduce((n, b) => n + steps(b).length, 0), priced = buys.filter(b => b.price).length, elsewhereBought = buys.filter(b => b.todo.left);
+        ready = { rackId: rack.id, rackName: rack.name, seen: S.layout(rack), plan, creations, buys, noted, priced };
         const held = S.slotsOf(rack).filter(s => s.wineId).length, news = Object.keys(creations).length, moreStock = Object.entries(plan.newStock).filter(([ref]) => !creations[ref]);
         const numbers = [["Bottles in the rack", `${held} → ${plan.total}`], ["Bottles added", plan.place.length], ["Bottles removed from the rack", plan.clear.length], ["New wines", news], ["Rows", plan.addedRows ? `${rack.rows} → ${plan.rows}` : `${rack.rows} (large enough)`], ["Wines whose stock goes up", moreStock.length]];
+        if (moves) numbers.push(["Chais d'œuvre purchases to note", noted], ["Estimates from chaisdoeuvre.fr", priced + Object.values(creations).filter(c => c.estimatePrice).length]);
         $("numbers").replaceChildren(...numbers.flatMap(([k, v]) => [el("dt", k), el("dd", String(v))]));
         const count = list => { const m = new Map(); for (const x of list) m.set(x, (m.get(x) || 0) + 1); return [...m]; }, nameOf = ref => label(creations[ref] || wineOf(ref) || { name: "Unknown wine" });
         $("details").replaceChildren(...[
             ...count(plan.clear.map(s => s.wineId)).map(([id, n]) => `− ${n} · ${nameOf(id)}`), ...count(plan.place.map(s => s.ref)).map(([ref, n]) => `+ ${n} · ${nameOf(ref)}${creations[ref] ? " (new)" : ""}`),
-            ...moreStock.map(([id, n]) => `Stock ${stock[id] || 0} → ${n} · ${nameOf(id)}`)].map(t => el("li", t)));
+            ...moreStock.map(([id, n]) => `Stock ${stock[id] || 0} → ${n} · ${nameOf(id)}`),
+            ...buys.flatMap(b => steps(b).map(s => `Purchase of ${s.qty} at Chais d'œuvre, ${s.day.split("-").reverse().join("/")} · ${nameOf(b.ref)}`)), ...buys.filter(b => b.price).map(b => `Estimate ${b.price} € · ${nameOf(b.ref)}`),
+            ...elsewhereBought.map(b => `To check by hand: ${b.todo.left} from Chais d'œuvre for iCave, bought elsewhere for PLOC · ${nameOf(b.ref)}`)].map(t => el("li", t)));
         const alerts = [];
         if (held && plan.clear.length > held / 2) alerts.push(`More than half of this rack would be emptied. Check that "${rack.name}" is really your iCave rack.`);
         if (missing.size) alerts.push(`Some new wines will have no ${[...missing].join(", ")}, because PLOC has no exact match.`);
+        if (elsewhereBought.length) alerts.push(`${plural(elsewhereBought.length, "wine")} came from Chais d'œuvre according to iCave, but from elsewhere according to PLOC: left as they are, see the details.`);
+        const halted = Object.keys(await api.storage.get(PENDING, {})).length;
+        if (halted) alerts.push(`The last run stopped while noting a purchase: the stock of ${plural(halted, "wine")} will be checked.`);
+        if (silent) alerts.push("chaisdoeuvre.fr did not answer for some prices.");
+        if (movesNote) alerts.push(movesNote);
         $("alert").textContent = alerts.join(" "); $("alert").hidden = !alerts.length;
-        const nothing = !(plan.clear.length + plan.place.length + plan.addedRows + news + moreStock.length);
-        say(nothing ? "The rack already matches iCave." : `Nothing is written yet. Rack: ${rack.name}.`);
+        const nothing = !(plan.clear.length + plan.place.length + plan.addedRows + news + moreStock.length + noted + priced + halted);
+        say(nothing ? `The rack already matches iCave${moves ? ", and its purchases are noted" : ""}.` : `Nothing is written yet. Rack: ${rack.name}.`);
         $("apply").hidden = nothing;
         if (nothing) await remember();
         show("preview");
@@ -141,18 +187,21 @@
     }
 
     async function applyPlan() {
-        const { plan, creations, rackName } = ready;
-        if (!await api.dialog.confirm({ title: "Apply to PLOC?", message: `Rack "${rackName}": ${plan.place.length} added, ${plan.clear.length} removed, ${plural(Object.keys(creations).length, "wine")} created, ${plural(plan.addedRows, "row")} added. A backup is made first.` })) return;
+        const { plan, creations, rackName, buys, noted, priced } = ready, ids = {};
+        if (!await api.dialog.confirm({ title: "Apply to PLOC?", message: `Rack "${rackName}": ${plan.place.length} added, ${plan.clear.length} removed, ${plural(Object.keys(creations).length, "wine")} created, ${plural(plan.addedRows, "row")} added.${noted + priced ? ` ${plural(noted, "purchase")} and ${plural(priced, "estimate")} noted.` : ""} A backup is made first.` })) return;
         say("Making a backup…");
         let backup = null;
         try { backup = await api.backup.createBackupFile(); } catch { /* asked just below */ }
         if (!backup && !await api.dialog.confirm({ title: "No backup", message: "PLOC could not make a backup. Continue without one?" })) return say("Nothing was changed.");
         await remember();
-        const K = demo ? demo.K : { Wine, Owner };
+        const K = demo ? demo.K : { Wine, Owner, Order, Vendor };
         try {
-            await S.apply(api, K, { ...ready, progress: say, onCreated: async (ref, id) => { links[ref.slice(4)] = id; await api.storage.set(LINKS, links); } });
+            await S.apply(api, K, { ...ready, progress: say, onCreated: async (ref, id) => { ids[ref] = id; links[ref.slice(4)] = id; await api.storage.set(LINKS, links); } });
         } catch (e) { $("apply").hidden = true; await loadCellar(); throw new Error(e.message + " To start again, reopen this mini app."); }
-        $("doneText").textContent = `"${rackName}" now holds your ${plural(plan.total, "iCave bottle")}.`;
+        let result;
+        try { result = await B.apply(api, K, buys.map(b => ({ ...b, id: ids[b.ref] || b.ref })), say, await api.storage.get(PENDING, {}), p => api.storage.set(PENDING, p)); }
+        catch (e) { $("apply").hidden = true; throw new Error(`The rack is right, but not every purchase was noted: ${e.message} Reopen this mini app to go on: nothing is written twice.`); }
+        $("doneText").textContent = `"${rackName}" now holds your ${plural(plan.total, "iCave bottle")}.${noted + priced ? ` ${plural(result.purchases, "purchase")} and ${plural(result.estimates, "estimate")} noted.` : ""}`;
         say("The rack was checked after writing.");
         show("done");
     }
@@ -164,13 +213,14 @@
         ev.preventDefault();
         const password = $("password").value;
         $("password").value = ""; reveal(false);
-        run(async () => { say("Signing in to iCave…"); await review(demo ? S.readBook([{ total: demo.rows.length, rows: demo.rows }]) : await S.readAccount(o => api.network.request(o), $("email").value.trim(), password, say)); });
+        run(async () => { say("Signing in to iCave…"); if (demo) await readMoves(demo.send); await review(demo ? S.readBook([{ total: demo.rows.length, rows: demo.rows }]) : await S.readAccount(o => api.network.request(o), $("email").value.trim(), password, say, readMoves)); });
     });
     $("usePasted").addEventListener("click", () => run(async () => {
         const file = $("file").files[0];
         if (!file) throw new Error("Choose the saved file first.");
         const page = S.readAnswer(await file.text());
         if (!page) throw new Error("This file does not contain the iCave cellar book.");
+        moves = null; movesNote = "Purchases are not checked: this needs a sign-in.";
         await review(S.readBook([page]));
     }));
     $("toPreview").addEventListener("click", () => run(preview));
