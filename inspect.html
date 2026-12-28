@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="ploc:name" content="Wine data">
+<meta name="ploc:icon" content="import">
+<meta name="description" content="Shows how PLOC stores one wine and its grapes. Reads only.">
+<meta name="author" content="nlaveau">
+<meta name="ploc:version" content="0.1.0">
+<meta name="ploc:category" content="cellar">
+<meta name="ploc:permissions" content="read">
+<title>Wine data</title>
+<style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body { font: 16px/1.4 system-ui, sans-serif; margin: 0 auto; padding: 16px; max-width: 640px; }
+    input, select, button, textarea { display: block; width: 100%; min-height: 44px; margin: 8px 0; font: inherit; }
+    textarea { font: 13px/1.4 monospace; height: 60vh; }
+</style>
+</head>
+<body>
+<h1>Wine data <small>0.1.0</small></h1>
+<p id="status" role="status">Loading…</p>
+<div id="main" hidden>
+    <input id="search" type="search" placeholder="Name of the wine" aria-label="Name of the wine">
+    <select id="wine" aria-label="Wine"></select>
+    <textarea id="out" readonly aria-label="Data of the wine"></textarea>
+    <button type="button" id="copy">Copy</button>
+</div>
+<script>
+(async () => {
+    const $ = id => document.getElementById(id), say = t => { $("status").textContent = t; };
+    if (typeof sdk === "undefined" || sdk.isMock) return say("Open this page from PLOC.");
+    try {
+        // The SDK only keeps the fields it knows: this keeps what PLOC really sent.
+        const catchRaw = async (Model, action) => { const old = Model._fromJSON, raw = []; Model._fromJSON = function (json) { if (json) raw.push(JSON.parse(JSON.stringify(json))); return old.call(this, json); }; try { await action(); } finally { delete Model._fromJSON; } return raw; };
+        const wines = await catchRaw(Wine, () => sdk.cellar.wine.getAll()), grapes = await catchRaw(Grape, () => sdk.cellar.grape.getAll());
+        const short = (k, v) => typeof v === "string" && v.length > 500 ? v.slice(0, 60) + `… (${v.length} characters)` : v;
+        const list = () => {
+            const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean), found = wines.filter(w => words.every(x => `${w.name} ${w.cuvee || ""} ${w.vintage || ""}`.toLowerCase().includes(x)));
+            $("wine").replaceChildren(...found.slice(0, 200).map(w => new Option([w.name, w.vintage].filter(Boolean).join(" · "), w.id))); say(`${found.length} wines. Nothing is changed.`); return show();
+        };
+        let turn = 0;
+        const show = async () => {
+            const id = $("wine").value, mine = ++turn; if (!id) { $("out").value = ""; return; }
+            const [one] = await catchRaw(Wine, () => sdk.cellar.wine.get(id)); if (mine !== turn) return;
+            const text = JSON.stringify(one), used = grapes.filter(g => text.includes(g.id) || String(one?.grapes || "").includes(g.name));
+            $("out").value = JSON.stringify({ grapesInList: wines.find(w => w.id === id).grapes, wine: one, grapeRecords: used, grapesInPloc: grapes.length, grapesNamedWithPercent: grapes.filter(g => /\d\s*%/.test(g.name)).length }, short, 2);
+        };
+        const safe = f => () => f().catch(e => say("Something went wrong: " + e.message));
+        $("search").addEventListener("input", safe(async () => list())); $("wine").addEventListener("change", safe(show));
+        $("copy").addEventListener("click", async () => { $("out").select(); try { await navigator.clipboard.writeText($("out").value); say("Copied."); } catch { say(document.execCommand("copy") ? "Copied." : "Select the text and copy it by hand."); } });
+        $("main").hidden = false; await list();
+    } catch (e) { e.code === "PERMISSION_DENIED" ? sdk.ui.closeWindow() : say("Something went wrong: " + e.message); }
+})();
+</script>
+</body>
+</html>
