@@ -7,7 +7,7 @@
 <meta name="ploc:icon" content="wine-rack">
 <meta name="description" content="Makes a PLOC rack match the bottles you store at icave.eu. New wines are described with chaisdoeuvre.fr.">
 <meta name="author" content="nlaveau">
-<meta name="ploc:version" content="0.1.2">
+<meta name="ploc:version" content="0.1.3">
 <meta name="ploc:category" content="cellar">
 <meta name="ploc:permissions" content="write">
 <title>iCave sync</title>
@@ -36,18 +36,21 @@
     .numbers { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 0 0 12px; }
     .numbers dd { margin: 0; font-weight: 600; text-align: right; }
     a { color: var(--accent); }
+    .line { display: flex; gap: 12px; align-items: flex-start; margin: 0; color: inherit; font-size: 1rem; }
+    .line input { width: 24px; min-height: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--accent); }
 </style>
 </head>
 <body>
 <main>
-    <h1>iCave sync <small class="muted">0.1.2</small></h1>
+    <h1>iCave sync <small class="muted">0.1.3</small></h1>
     <p class="muted" id="status" role="status">Loading…</p>
 
     <section class="card" id="start" hidden>
         <label>Rack to keep in sync <select id="rack"></select></label>
         <form id="login">
             <label>iCave email <input id="email" type="email" autocomplete="username" required></label>
-            <label>iCave password <input id="password" type="password" autocomplete="current-password" required></label>
+            <label>iCave password <input id="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+            <label class="line" style="margin-bottom: 12px"><input type="checkbox" id="reveal"><span>Show the password</span></label>
             <p class="muted">Sent only to icave.eu, and never saved.</p>
             <button type="submit">Read my iCave</button>
         </form>
@@ -83,8 +86,8 @@
         <button type="button" id="open">Open the rack</button>
     </section>
 </main>
-<script src="core.js?v=0.1.2"></script>
-<script src="demo.js?v=0.1.2"></script>
-<script src="app.js?v=0.1.2"></script>
+<script src="core.js?v=0.1.3"></script>
+<script src="demo.js?v=0.1.3"></script>
+<script src="app.js?v=0.1.3"></script>
 </body>
 </html>

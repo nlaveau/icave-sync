@@ -158,10 +158,12 @@
     }
 
     // ---------- Start ----------
+    const reveal = on => { $("reveal").checked = on; $("password").type = on ? "text" : "password"; };
+    $("reveal").addEventListener("change", () => reveal($("reveal").checked));
     $("login").addEventListener("submit", ev => {
         ev.preventDefault();
         const password = $("password").value;
-        $("password").value = "";
+        $("password").value = ""; reveal(false);
         run(async () => { say("Signing in to iCave…"); await review(demo ? S.readBook([{ total: demo.rows.length, rows: demo.rows }]) : await S.readAccount(o => api.network.request(o), $("email").value.trim(), password, say)); });
     });
     $("usePasted").addEventListener("click", () => run(async () => {
