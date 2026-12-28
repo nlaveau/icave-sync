@@ -42,13 +42,14 @@
     }
 
     // ---------- PLOC ----------
+    const bookOfGrapes = (wines, grapes) => { const style = G.styleOf(wines, grapes); return { style, book: G.bookOf(style, grapes), sample: wines.map(w => w.grapes).filter(Boolean).sort((a, b) => b.length - a.length)[0] || "" }; };
     async function loadCellar() {
         const all = async name => (await api.cellar[name].getAll()).toArray();
         const wines = await all("wine");                    // alone first: this is what asks for the permission
         const [owners, racks, formats, colors, countries, regions, appellations, orders, vendors, grapes] = await Promise.all(["owner", "rack", "bottleFormat", "color", "country", "region", "appellation", "order", "vendor", "grape"].map(all));
         const name = (list, id) => list.find(x => x.id === id)?.name || "";
         cellar = {
-            racks, orders, grapes: { style: G.styleOf(wines, grapes), book: G.bookOf(wines, grapes) }, shops: new Set(vendors.filter(v => B.isShop(v.name)).map(v => v.id)), lists: { owners, formats, colors, countries, regions, appellations },
+            racks, orders, grapes: bookOfGrapes(wines, grapes), shops: new Set(vendors.filter(v => B.isShop(v.name)).map(v => v.id)), lists: { owners, formats, colors, countries, regions, appellations },
             wines: wines.map(w => ({ id: w.id, name: w.name || "", cuvee: w.cuvee, vintage: w.vintage || null, bottles: w.bottles || 0, estimate: w.estimatePrice || 0, grapes: w.grapes || "", comments: w.comments, owner: name(owners, w.ownerId), appellation: name(appellations, w.appellationId), volume: formats.find(f => f.id === w.bottleFormatId)?.volume }))
         };
     }
@@ -141,19 +142,23 @@
     }
 
     // ---------- Grapes ----------
-    /** Wines that get their grapes: the new ones, and those of the rack that have none. Also what each unknown name becomes. */
+    /** Wines that get their grapes: the new ones, those of the rack that have none, and those an earlier sync filled without the percentages. Also what each unknown name becomes. */
     async function grapesToFill() {
         const { style, book } = cellar.grapes, wines = [], names = new Map(), seen = new Set(), saved = await api.storage.get(GRAPES, {}); let silent = 0;
         if (style) for (const { entry, options, choice } of lines) {
-            const o = options[choice], ref = o.id || "new:" + entry.key, known = o.id && wineOf(o.id); if (seen.has(ref) || known?.grapes) continue;
+            const o = options[choice], ref = o.id || "new:" + entry.key, known = o.id && wineOf(o.id); if (seen.has(ref)) continue;
             seen.add(ref);
             let from = known ? G.fromComments(known.comments) : o.sheet && { text: o.sheet.grapes, exact: o.sheet.vintage === entry.vintage };
+            if (known?.grapes && !(from?.exact && G.parse(from.text).some(p => p.percent))) continue;
             if (known && !from && silent < 3) {
                 say(`Looking for grapes on chaisdoeuvre.fr: ${wines.length + 1}…`);
                 try { const sheet = S.goodSheet(await findSheets(entry)); from = sheet && { text: sheet.grapes, exact: sheet.vintage === entry.vintage }; } catch { silent++; }
             }
             const parts = G.parse(from?.text); if (!parts.length) continue;
-            wines.push({ ref, parts, exact: from.exact });
+            const w = { ref, parts, exact: from.exact, seen: known?.grapes || "" };
+            // Grapes already there are only completed when they are the same ones, without percentages.
+            if (w.seen) { const list = G.known(parts, Object.fromEntries(parts.map(p => { const past = saved[p.key]; return [p.key, past ?? G.resolve(p.key, book).id]; })), book, true); if (G.compose(list, book, style, false) !== w.seen || (G.compose(list, book, style) === w.seen && !G.lacking(list, book, style).length)) continue; }
+            wines.push(w);
             for (const p of parts) {
                 if (!names.has(p.key)) {
                     const r = G.resolve(p.key, book), past = saved[p.key], kept = past === "" || book.plain.some(g => g.id === past);
@@ -164,7 +169,7 @@
         }
         return { wines, names, silent };
     }
-    const grapesOf = (w, g) => G.compose(w.parts, Object.fromEntries([...g.names].map(([k, n]) => [k, n.choice])), cellar.grapes.book, cellar.grapes.style, w.exact);
+    const grapesOf = (w, g) => G.known(w.parts, Object.fromEntries([...g.names].map(([k, n]) => [k, n.choice])), cellar.grapes.book, w.exact);
     const NEW = "+";
     function renderGrapes(g, changed) {
         const others = [...g.names.values()].filter(n => n.how !== "same"), plain = cellar.grapes.book.plain, nameOf = id => plain.find(p => p.id === id)?.name;
@@ -203,20 +208,24 @@
         if (moves) numbers.push(["Chais d'œuvre purchases to note", noted], ["Estimates from chaisdoeuvre.fr", priced + Object.values(creations).filter(c => c.estimatePrice).length]);
         if (cellar.grapes.style) numbers.push(["Wines getting their grapes", filled()]);
         $("numbers").replaceChildren(...numbers.flatMap(([k, v]) => [el("dt", k), el("dd", String(v))]));
-        const askedGrapes = renderGrapes(g, () => { $("numbers").lastElementChild.textContent = filled(); });
         const count = list => { const m = new Map(); for (const x of list) m.set(x, (m.get(x) || 0) + 1); return [...m]; }, nameOf = ref => label(creations[ref] || wineOf(ref) || { name: "Unknown wine" });
         $("details").replaceChildren(...[
             ...count(plan.clear.map(s => s.wineId)).map(([id, n]) => `− ${n} · ${nameOf(id)}`), ...count(plan.place.map(s => s.ref)).map(([ref, n]) => `+ ${n} · ${nameOf(ref)}${creations[ref] ? " (new)" : ""}`),
             ...moreStock.map(([id, n]) => `Stock ${stock[id] || 0} → ${n} · ${nameOf(id)}`),
             ...buys.flatMap(b => steps(b).map(s => `Purchase of ${s.qty} at Chais d'œuvre, ${s.day.split("-").reverse().join("/")} · ${nameOf(b.ref)}`)), ...buys.filter(b => b.price).map(b => `Estimate ${b.price} € · ${nameOf(b.ref)}`),
             ...elsewhereBought.map(b => `To check by hand: ${b.todo.left} from Chais d'œuvre for iCave, bought elsewhere for PLOC · ${nameOf(b.ref)}`)].map(t => el("li", t)));
+        const listGrapes = () => $("grapeDetails").replaceChildren(...g.wines.map(w => ({ w, l: grapesOf(w, g) })).filter(x => x.l.length).map(({ w, l }) => el("li", `Grapes: ${l.map(x => (x.percent && cellar.grapes.style.share || x.percent && cellar.grapes.book.shares.length ? x.percent + "% " : "") + x.grape.name).join(", ")} · ${nameOf(w.ref)}`)));
+        const askedGrapes = renderGrapes(g, () => { $("numbers").lastElementChild.textContent = filled(); listGrapes(); }); listGrapes();
         const alerts = [];
         if (held && plan.clear.length > held / 2) alerts.push(`More than half of this rack would be emptied. Check that "${rack.name}" is really your iCave rack.`);
         if (missing.size) alerts.push(`Some new wines will have no ${[...missing].join(", ")}, because PLOC has no exact match.`);
         if (elsewhereBought.length) alerts.push(`${plural(elsewhereBought.length, "wine")} came from Chais d'œuvre according to iCave, but from elsewhere according to PLOC: left as they are, see the details.`);
         const halted = Object.keys(await api.storage.get(PENDING, {})).length;
         if (halted) alerts.push(`The last run stopped while noting a purchase: the stock of ${plural(halted, "wine")} will be checked.`);
-        if (!cellar.grapes.style) alerts.push("Grapes are not filled in: this app does not recognise how your wines store them.");
+        if (!cellar.grapes.style) alerts.push("Grapes are not filled in: this app does not recognise how your wines store them." + (cellar.grapes.sample ? ` Example: ${cellar.grapes.sample.slice(0, 150)}` : ""));
+        else if (g.wines.some(w => w.exact && w.parts.length > 1 && w.parts.some(p => p.percent)) && !cellar.grapes.style.share && !cellar.grapes.book.shares.length) alerts.push(`Grapes are filled in without percentages: no wine of your cellar shows how PLOC stores them. Example: ${cellar.grapes.sample.slice(0, 150)}`);
+        const newShares = new Set(g.wines.flatMap(w => cellar.grapes.style ? G.lacking(grapesOf(w, g), cellar.grapes.book, cellar.grapes.style) : []));
+        if (newShares.size) alerts.push(`Your cellar stores each percentage as a grape of its own, like "${cellar.grapes.book.shares[0].name}". ${plural(newShares.size, "missing one")} will be added.`);
         if (g.silent) alerts.push("chaisdoeuvre.fr did not answer for some grapes.");
         if (silent) alerts.push("chaisdoeuvre.fr did not answer for some prices.");
         if (movesNote) alerts.push(movesNote);
@@ -247,13 +256,15 @@
         for (const n of isNew) { say(`Adding the grape ${n.name}…`); n.choice = await G.create(api, K, n.name); }
         if (isNew.length) cellar.grapes.book.plain.push(...isNew.map(n => ({ id: n.choice, name: n.name, key: n.key, uses: 0 })));
         const saved = await api.storage.get(GRAPES, {}); for (const n of g.names.values()) if (n.how !== "same") saved[n.key] = n.choice; await api.storage.set(GRAPES, saved);
-        const fills = g.wines.map(w => ({ ref: w.ref, value: grapesOf(w, g) })).filter(f => f.value);
+        const { book, style } = cellar.grapes, lists = g.wines.map(w => grapesOf(w, g)), lacking = [...new Set(lists.flatMap(l => G.lacking(l, book, style)))];
+        for (const [i, name] of lacking.entries()) { say(`Adding percentages to PLOC's grapes: ${i + 1} of ${lacking.length}…`); book.shares.push({ id: await G.create(api, K, name), name, percent: name.match(/^[\d.]+/)[0], key: S.norm(name.replace(/^[\d.]+% /, "")) }); }
+        const fills = g.wines.map((w, i) => ({ ref: w.ref, seen: w.seen, value: G.compose(lists[i], book, style) })).filter(f => f.value && f.value !== f.seen);
         for (const f of fills) if (creations[f.ref]) creations[f.ref].grapes = f.value;
         try {
             await S.apply(api, K, { ...ready, progress: say, onCreated: async (ref, id) => { ids[ref] = id; links[ref.slice(4)] = id; await api.storage.set(LINKS, links); } });
         } catch (e) { $("apply").hidden = true; await loadCellar(); throw new Error(e.message + " To start again, reopen this mini app."); }
         let result;
-        const old = fills.filter(f => !creations[f.ref]).map(f => ({ id: f.ref, value: f.value })), inNew = fills.length - old.length; let grapesDone = inNew;
+        const old = fills.filter(f => !creations[f.ref]).map(f => ({ id: f.ref, value: f.value, seen: f.seen })), inNew = fills.length - old.length; let grapesDone = inNew;
         try { result = await B.apply(api, K, buys.map(b => ({ ...b, id: ids[b.ref] || b.ref })), say, await api.storage.get(PENDING, {}), p => api.storage.set(PENDING, p)); grapesDone += await G.apply(api, old, say); }
         catch (e) { $("apply").hidden = true; throw new Error(`The rack is right, but not every purchase, estimate or grape was noted: ${e.message} Reopen this mini app to go on: nothing is written twice.`); }
         $("doneText").textContent = `"${rackName}" now holds your ${plural(plan.total, "iCave bottle")}.${noted + priced ? ` ${plural(result.purchases, "purchase")} and ${plural(result.estimates, "estimate")} noted.` : ""}${grapesDone ? ` ${plural(grapesDone, "wine")} got ${grapesDone === 1 ? "its" : "their"} grapes.` : ""}`;
