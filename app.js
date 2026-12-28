@@ -1,6 +1,6 @@
 (() => {
-    const S = globalThis.IcaveSync, B = globalThis.IcaveBuys, demo = globalThis.IcaveDemo, api = demo ? demo.sdk : sdk;
-    const $ = id => document.getElementById(id), LINKS = "icave-sync.links", RACK = "icave-sync.rack", DEPOSITS = "icave-sync.deposits", PENDING = "icave-sync.pending";
+    const S = globalThis.IcaveSync, B = globalThis.IcaveBuys, G = globalThis.IcaveGrapes, demo = globalThis.IcaveDemo, api = demo ? demo.sdk : sdk;
+    const $ = id => document.getElementById(id), LINKS = "icave-sync.links", RACK = "icave-sync.rack", DEPOSITS = "icave-sync.deposits", PENDING = "icave-sync.pending", GRAPES = "icave-sync.grapes";
     const wait = ms => new Promise(r => setTimeout(r, ms));
     let cellar, lines = [], links = {}, ready = null, moves = null, movesNote = "";      // lines = [{ entry, options, choice, sure }]
 
@@ -45,11 +45,11 @@
     async function loadCellar() {
         const all = async name => (await api.cellar[name].getAll()).toArray();
         const wines = await all("wine");                    // alone first: this is what asks for the permission
-        const [owners, racks, formats, colors, countries, regions, appellations, orders, vendors] = await Promise.all(["owner", "rack", "bottleFormat", "color", "country", "region", "appellation", "order", "vendor"].map(all));
+        const [owners, racks, formats, colors, countries, regions, appellations, orders, vendors, grapes] = await Promise.all(["owner", "rack", "bottleFormat", "color", "country", "region", "appellation", "order", "vendor", "grape"].map(all));
         const name = (list, id) => list.find(x => x.id === id)?.name || "";
         cellar = {
-            racks, orders, shops: new Set(vendors.filter(v => B.isShop(v.name)).map(v => v.id)), lists: { owners, formats, colors, countries, regions, appellations },
-            wines: wines.map(w => ({ id: w.id, name: w.name || "", cuvee: w.cuvee, vintage: w.vintage || null, bottles: w.bottles || 0, estimate: w.estimatePrice || 0, owner: name(owners, w.ownerId), appellation: name(appellations, w.appellationId), volume: formats.find(f => f.id === w.bottleFormatId)?.volume }))
+            racks, orders, grapes: { style: G.styleOf(wines, grapes), book: G.bookOf(wines, grapes) }, shops: new Set(vendors.filter(v => B.isShop(v.name)).map(v => v.id)), lists: { owners, formats, colors, countries, regions, appellations },
+            wines: wines.map(w => ({ id: w.id, name: w.name || "", cuvee: w.cuvee, vintage: w.vintage || null, bottles: w.bottles || 0, estimate: w.estimatePrice || 0, grapes: w.grapes || "", comments: w.comments, owner: name(owners, w.ownerId), appellation: name(appellations, w.appellationId), volume: formats.find(f => f.id === w.bottleFormatId)?.volume }))
         };
     }
     const wineOf = id => cellar.wines.find(w => w.id === id);
@@ -140,6 +140,50 @@
         return null;
     }
 
+    // ---------- Grapes ----------
+    /** Wines that get their grapes: the new ones, and those of the rack that have none. Also what each unknown name becomes. */
+    async function grapesToFill() {
+        const { style, book } = cellar.grapes, wines = [], names = new Map(), seen = new Set(), saved = await api.storage.get(GRAPES, {}); let silent = 0;
+        if (style) for (const { entry, options, choice } of lines) {
+            const o = options[choice], ref = o.id || "new:" + entry.key, known = o.id && wineOf(o.id); if (seen.has(ref) || known?.grapes) continue;
+            seen.add(ref);
+            let from = known ? G.fromComments(known.comments) : o.sheet && { text: o.sheet.grapes, exact: o.sheet.vintage === entry.vintage };
+            if (known && !from && silent < 3) {
+                say(`Looking for grapes on chaisdoeuvre.fr: ${wines.length + 1}…`);
+                try { const sheet = S.goodSheet(await findSheets(entry)); from = sheet && { text: sheet.grapes, exact: sheet.vintage === entry.vintage }; } catch { silent++; }
+            }
+            const parts = G.parse(from?.text); if (!parts.length) continue;
+            wines.push({ ref, parts, exact: from.exact });
+            for (const p of parts) {
+                if (!names.has(p.key)) {
+                    const r = G.resolve(p.key, book), past = saved[p.key], kept = past === "" || book.plain.some(g => g.id === past);
+                    names.set(p.key, { ...p, ...r, count: 0, asked: r.how !== "same" && !kept, choice: r.how !== "same" && kept ? past : r.id || "" });
+                }
+                names.get(p.key).count++;
+            }
+        }
+        return { wines, names, silent };
+    }
+    const grapesOf = (w, g) => G.compose(w.parts, Object.fromEntries([...g.names].map(([k, n]) => [k, n.choice])), cellar.grapes.book, cellar.grapes.style, w.exact);
+    const NEW = "+";
+    function renderGrapes(g, changed) {
+        const others = [...g.names.values()].filter(n => n.how !== "same"), plain = cellar.grapes.book.plain, nameOf = id => plain.find(p => p.id === id)?.name;
+        const line = n => {
+            const li = el("li"), select = el("select"), group = document.createElement("optgroup"), first = [...new Set([n.id, ...n.near].filter(Boolean))];
+            li.append(el("strong", n.name), el("div", [plural(n.count, "wine"), n.how === "synonym" ? "another name of the same grape" : n.how === "close" ? "looks like a spelling of this grape" : "not in PLOC"].join(" · "), "muted"));
+            for (const id of first) select.add(new Option(`Use: ${nameOf(id)}`, id));
+            select.add(new Option("Leave out", "")); select.add(new Option(`Add "${n.name}" to PLOC as a new grape`, NEW));
+            group.label = "Use another grape of PLOC"; for (const p of [...plain].filter(p => !first.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name))) group.append(new Option(p.name, p.id));
+            select.append(group); select.value = n.choice; select.setAttribute("aria-label", "Grape in PLOC for " + n.name);
+            select.addEventListener("change", () => { n.choice = select.value; changed(); });
+            li.append(select); return li;
+        };
+        const ask = others.filter(n => n.asked), past = others.filter(n => !n.asked);
+        $("grapes").replaceChildren(...ask.map(line)); $("oldGrapes").replaceChildren(...past.map(line));
+        $("grapeBox").hidden = !others.length; $("grapeText").hidden = !ask.length; $("oldGrapeBox").hidden = !past.length; $("oldGrapeTitle").textContent = `${plural(past.length, "grape")} matched before`;
+        return ask.length;
+    }
+
     async function preview() {
         const rack = await api.cellar.rack.get($("rack").value);
         if (!rack) throw new Error("This rack is no longer in PLOC.");
@@ -152,11 +196,14 @@
         });
         const plan = S.plan(wanted, { rows: rack.rows, columns: rack.columns, slots: S.slotsOf(rack) }, stock, elsewhere);
         const { items: buys, silent } = await purchases(plan, creations), steps = b => [...b.todo.give, ...b.todo.add], noted = buys.reduce((n, b) => n + steps(b).length, 0), priced = buys.filter(b => b.price).length, elsewhereBought = buys.filter(b => b.todo.left);
-        ready = { rackId: rack.id, rackName: rack.name, seen: S.layout(rack), plan, creations, buys, noted, priced };
+        const g = await grapesToFill(), filled = () => g.wines.filter(w => w.parts.some(p => g.names.get(p.key).choice)).length;
+        ready = { g, rackId: rack.id, rackName: rack.name, seen: S.layout(rack), plan, creations, buys, noted, priced };
         const held = S.slotsOf(rack).filter(s => s.wineId).length, news = Object.keys(creations).length, moreStock = Object.entries(plan.newStock).filter(([ref]) => !creations[ref]);
         const numbers = [["Bottles in the rack", `${held} → ${plan.total}`], ["Bottles added", plan.place.length], ["Bottles removed from the rack", plan.clear.length], ["New wines", news], ["Rows", plan.addedRows ? `${rack.rows} → ${plan.rows}` : `${rack.rows} (large enough)`], ["Wines whose stock goes up", moreStock.length]];
         if (moves) numbers.push(["Chais d'œuvre purchases to note", noted], ["Estimates from chaisdoeuvre.fr", priced + Object.values(creations).filter(c => c.estimatePrice).length]);
+        if (cellar.grapes.style) numbers.push(["Wines getting their grapes", filled()]);
         $("numbers").replaceChildren(...numbers.flatMap(([k, v]) => [el("dt", k), el("dd", String(v))]));
+        const askedGrapes = renderGrapes(g, () => { $("numbers").lastElementChild.textContent = filled(); });
         const count = list => { const m = new Map(); for (const x of list) m.set(x, (m.get(x) || 0) + 1); return [...m]; }, nameOf = ref => label(creations[ref] || wineOf(ref) || { name: "Unknown wine" });
         $("details").replaceChildren(...[
             ...count(plan.clear.map(s => s.wineId)).map(([id, n]) => `− ${n} · ${nameOf(id)}`), ...count(plan.place.map(s => s.ref)).map(([ref, n]) => `+ ${n} · ${nameOf(ref)}${creations[ref] ? " (new)" : ""}`),
@@ -169,10 +216,12 @@
         if (elsewhereBought.length) alerts.push(`${plural(elsewhereBought.length, "wine")} came from Chais d'œuvre according to iCave, but from elsewhere according to PLOC: left as they are, see the details.`);
         const halted = Object.keys(await api.storage.get(PENDING, {})).length;
         if (halted) alerts.push(`The last run stopped while noting a purchase: the stock of ${plural(halted, "wine")} will be checked.`);
+        if (!cellar.grapes.style) alerts.push("Grapes are not filled in: this app does not recognise how your wines store them.");
+        if (g.silent) alerts.push("chaisdoeuvre.fr did not answer for some grapes.");
         if (silent) alerts.push("chaisdoeuvre.fr did not answer for some prices.");
         if (movesNote) alerts.push(movesNote);
         $("alert").textContent = alerts.join(" "); $("alert").hidden = !alerts.length;
-        const nothing = !(plan.clear.length + plan.place.length + plan.addedRows + news + moreStock.length + noted + priced + halted);
+        const nothing = !(plan.clear.length + plan.place.length + plan.addedRows + news + moreStock.length + noted + priced + halted + filled() + askedGrapes);
         say(nothing ? `The rack already matches iCave${moves ? ", and its purchases are noted" : ""}.` : `Nothing is written yet. Rack: ${rack.name}.`);
         $("apply").hidden = nothing;
         if (nothing) await remember();
@@ -188,20 +237,26 @@
 
     async function applyPlan() {
         const { plan, creations, rackName, buys, noted, priced } = ready, ids = {};
-        if (!await api.dialog.confirm({ title: "Apply to PLOC?", message: `Rack "${rackName}": ${plan.place.length} added, ${plan.clear.length} removed, ${plural(Object.keys(creations).length, "wine")} created, ${plural(plan.addedRows, "row")} added.${noted + priced ? ` ${plural(noted, "purchase")} and ${plural(priced, "estimate")} noted.` : ""} A backup is made first.` })) return;
+        if (!await api.dialog.confirm({ title: "Apply to PLOC?", message: `Rack "${rackName}": ${plan.place.length} added, ${plan.clear.length} removed, ${plural(Object.keys(creations).length, "wine")} created, ${plural(plan.addedRows, "row")} added.${noted + priced ? ` ${plural(noted, "purchase")} and ${plural(priced, "estimate")} noted.` : ""}${[...ready.g.names.values()].some(n => n.choice === NEW) ? ` New in PLOC's list of grapes: ${[...ready.g.names.values()].filter(n => n.choice === NEW).map(n => n.name).join(", ")}.` : ""} A backup is made first.` })) return;
         say("Making a backup…");
         let backup = null;
         try { backup = await api.backup.createBackupFile(); } catch { /* asked just below */ }
         if (!backup && !await api.dialog.confirm({ title: "No backup", message: "PLOC could not make a backup. Continue without one?" })) return say("Nothing was changed.");
         await remember();
-        const K = demo ? demo.K : { Wine, Owner, Order, Vendor };
+        const K = demo ? demo.K : { Wine, Owner, Order, Vendor, Grape }, { g } = ready, isNew = [...g.names.values()].filter(n => n.choice === NEW);
+        for (const n of isNew) { say(`Adding the grape ${n.name}…`); n.choice = await G.create(api, K, n.name); }
+        if (isNew.length) cellar.grapes.book.plain.push(...isNew.map(n => ({ id: n.choice, name: n.name, key: n.key, uses: 0 })));
+        const saved = await api.storage.get(GRAPES, {}); for (const n of g.names.values()) if (n.how !== "same") saved[n.key] = n.choice; await api.storage.set(GRAPES, saved);
+        const fills = g.wines.map(w => ({ ref: w.ref, value: grapesOf(w, g) })).filter(f => f.value);
+        for (const f of fills) if (creations[f.ref]) creations[f.ref].grapes = f.value;
         try {
             await S.apply(api, K, { ...ready, progress: say, onCreated: async (ref, id) => { ids[ref] = id; links[ref.slice(4)] = id; await api.storage.set(LINKS, links); } });
         } catch (e) { $("apply").hidden = true; await loadCellar(); throw new Error(e.message + " To start again, reopen this mini app."); }
         let result;
-        try { result = await B.apply(api, K, buys.map(b => ({ ...b, id: ids[b.ref] || b.ref })), say, await api.storage.get(PENDING, {}), p => api.storage.set(PENDING, p)); }
-        catch (e) { $("apply").hidden = true; throw new Error(`The rack is right, but not every purchase was noted: ${e.message} Reopen this mini app to go on: nothing is written twice.`); }
-        $("doneText").textContent = `"${rackName}" now holds your ${plural(plan.total, "iCave bottle")}.${noted + priced ? ` ${plural(result.purchases, "purchase")} and ${plural(result.estimates, "estimate")} noted.` : ""}`;
+        const old = fills.filter(f => !creations[f.ref]).map(f => ({ id: f.ref, value: f.value })), inNew = fills.length - old.length; let grapesDone = inNew;
+        try { result = await B.apply(api, K, buys.map(b => ({ ...b, id: ids[b.ref] || b.ref })), say, await api.storage.get(PENDING, {}), p => api.storage.set(PENDING, p)); grapesDone += await G.apply(api, old, say); }
+        catch (e) { $("apply").hidden = true; throw new Error(`The rack is right, but not every purchase, estimate or grape was noted: ${e.message} Reopen this mini app to go on: nothing is written twice.`); }
+        $("doneText").textContent = `"${rackName}" now holds your ${plural(plan.total, "iCave bottle")}.${noted + priced ? ` ${plural(result.purchases, "purchase")} and ${plural(result.estimates, "estimate")} noted.` : ""}${grapesDone ? ` ${plural(grapesDone, "wine")} got ${grapesDone === 1 ? "its" : "their"} grapes.` : ""}`;
         say("The rack was checked after writing.");
         show("done");
     }
