@@ -1,8 +1,7 @@
 (() => {
     const S = globalThis.IcaveSync, demo = globalThis.IcaveDemo, api = demo ? demo.sdk : sdk;
     const $ = id => document.getElementById(id), LINKS = "icave-sync.links", RACK = "icave-sync.rack";
-    const DATA = "https://icave.eu/module/wwwicave/ajax?action=getCellarBookBootstrapTable&ajax=1&order=asc";
-    const PAGE = 100, wait = ms => new Promise(r => setTimeout(r, ms));
+    const wait = ms => new Promise(r => setTimeout(r, ms));
     let cellar, lines = [], links = {}, ready = null;      // lines = [{ entry, options, choice, sure }]
 
     const say = (text, bad) => { $("status").textContent = text; $("status").classList.toggle("warn", !!bad); };
@@ -16,44 +15,6 @@
         try { await action(); }
         catch (e) { say(e.code === "PERMISSION_DENIED" ? "PLOC did not allow this. Nothing more was changed." : e.message || String(e), true); scrollTo(0, 0); }
         finally { buttons.forEach(b => b.disabled = false); }
-    }
-
-    // ---------- iCave ----------
-    let cookies = {};
-    async function icave(url, options = {}) {
-        const headers = { ...options.headers };
-        if (options.useCookies) headers.Cookie = Object.entries(cookies).map(c => c.join("=")).join("; ");
-        const res = await api.network.request({ url, method: options.method || "GET", headers, ...(options.body ? { body: options.body } : {}) });
-        if (!res) throw new Error("icave.eu did not answer. Check your connection.");
-        for (const [name, value] of Object.entries(res.headers || {})) if (name.toLowerCase() === "set-cookie")
-            for (const [, k, v] of String(value).matchAll(/(PHPSESSID|PrestaShop-\w+)=([^;,\s]+)/g)) cookies[k] = v;
-        return res;
-    }
-    const asPage = text => S.readAnswer(text || "");
-
-    async function readIcave(email, password) {
-        const form = new URLSearchParams({ email, passwd: password, back: "my-account", SubmitLogin: "1" }).toString();
-        let first = null, useCookies = false, refused = false;
-        cookies = {};
-        // PLOC may keep the session by itself or not (undocumented): the second try sends the cookies by hand.
-        for (useCookies of [false, true]) {
-            await icave("https://icave.eu/connexion", { useCookies });
-            const res = await icave("https://icave.eu/connexion", { method: "POST", body: form, headers: { "Content-Type": "application/x-www-form-urlencoded" }, useCookies });
-            // A wrong password is not sent twice, so as not to lock the account.
-            if (/class="alert alert-danger"/.test(res.body || "")) { refused = true; break; }
-            first = asPage((await icave(`${DATA}&limit=${PAGE}&offset=0`, { useCookies })).body);
-            if (first || !Object.keys(cookies).length) break;
-        }
-        if (refused) throw new Error("iCave refused this email or password.");
-        if (!first) throw new Error(`PLOC could not stay signed in to iCave (cookies seen: ${Object.keys(cookies).length}). Use "Signing in does not work?" below.`);
-        const pages = [first];
-        for (let offset = PAGE; offset < Number(first.total); offset += PAGE) {
-            say(`Reading iCave: ${offset} of ${first.total} wines…`);
-            const page = asPage((await icave(`${DATA}&limit=${PAGE}&offset=${offset}`, { useCookies })).body);
-            if (!page) throw new Error("iCave stopped answering. Nothing was changed.");
-            pages.push(page);
-        }
-        return S.readBook(pages);
     }
 
     // ---------- chaisdoeuvre.fr ----------
@@ -95,6 +56,7 @@
     const label = w => [w.name, w.owner || w.producer, w.vintage].filter(Boolean).join(" · ");
 
     async function review(entries) {
+        if (!entries.length) throw new Error("Your iCave account shows no bottles. Nothing was changed.");
         await loadCellar();
         const held = new Set(S.slotsOf(await api.cellar.rack.get($("rack").value)).map(s => s.wineId).filter(Boolean));
         for (const w of cellar.wines) w.held = held.has(w.id);
@@ -200,7 +162,7 @@
         ev.preventDefault();
         const password = $("password").value;
         $("password").value = "";
-        run(async () => { say("Signing in to iCave…"); await review(demo ? S.readBook([{ total: demo.rows.length, rows: demo.rows }]) : await readIcave($("email").value.trim(), password)); });
+        run(async () => { say("Signing in to iCave…"); await review(demo ? S.readBook([{ total: demo.rows.length, rows: demo.rows }]) : await S.readAccount(o => api.network.request(o), $("email").value.trim(), password, say)); });
     });
     $("usePasted").addEventListener("click", () => run(async () => {
         const file = $("file").files[0];
@@ -213,7 +175,7 @@
     $("back").addEventListener("click", () => show("review"));
     $("apply").addEventListener("click", () => run(applyPlan));
     $("open").addEventListener("click", () => run(() => api.ui.openRack(ready.rackId)));
-    $("address").href = $("address").textContent = `${DATA}&limit=1000&offset=0`;
+    $("address").href = $("address").textContent = `${S.DATA}&limit=1000&offset=0`;
 
     (async () => {
         await loadCellar();

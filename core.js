@@ -23,7 +23,7 @@
         return null;
     }
 
-    const decode = s => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/&#0?39;|&rsquo;/g, "'").replace(/&nbsp;/g, " ").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+    const decode = s => String(s ?? "").replace(/<[^>]+>/g, " ").replace(/&#0?39;|&rsquo;/g, "'").replace(/&([a-z])(acute|grave|circ|uml|cedil);/gi, (_, l, a) => (l + { acute: "\u0301", grave: "\u0300", circ: "\u0302", uml: "\u0308", cedil: "\u0327" }[a.toLowerCase()]).normalize("NFC")).replace(/&nbsp;/g, " ").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
     const colorIn = text => ["rouge", "blanc", "rosé"].find(c => norm(text).split(" ").includes(norm(c))) || "";
 
     // ---------- iCave ----------
@@ -50,7 +50,8 @@
      * decorative fields, so when it is no longer JSON only the plain fields are read, row by row.
      */
     function readAnswer(text) {
-        try { const p = JSON.parse(text); return Array.isArray(p?.rows) ? p : null; } catch { /* read below */ }
+        // Signed out, iCave answers an error with an empty list: it must not pass for an empty cellar.
+        try { const p = JSON.parse(text); return Array.isArray(p?.rows) && !p.error ? p : null; } catch { /* read below */ }
         const total = String(text).match(/"total":"?(\d+)/), value = (part, key) => {
             const m = part.match(new RegExp('"' + key + '":("(?:[^"\\\\]|\\\\.)*"|null|\\d+)'));
             try { return m ? JSON.parse(m[1]) : undefined; } catch { return undefined; }
@@ -71,6 +72,42 @@
         if (!Number.isInteger(total)) throw new Error("iCave: the number of wines is missing.");
         if (rows.size !== total) throw new Error(`iCave: ${rows.size} wines read out of ${total}. Nothing was changed.`);
         return [...rows.values()].filter(e => e.qty > 0);
+    }
+
+    const DATA = "https://icave.eu/module/wwwicave/ajax?action=getCellarBookBootstrapTable&ajax=1&order=asc";
+    /** Signs in and reads the whole cellar book. `request` is sdk.network.request. The password is sent once, to icave.eu only. */
+    async function readAccount(request, email, password, progress = () => {}) {
+        const cookies = {};
+        const ask = async options => {
+            const res = await request(options);
+            if (!res) throw new Error("icave.eu did not answer. Check your connection.");
+            for (const [name, value] of Object.entries(res.headers || {})) if (name.toLowerCase() === "set-cookie")
+                for (const [, k, v] of String(value).matchAll(/(PHPSESSID|PrestaShop-\w+)=([^;,\s]+)/g)) cookies[k] = v;
+            return res;
+        };
+        // "ajax" makes iCave answer without a redirect, which could lose the session.
+        const login = await ask({
+            url: "https://icave.eu/connexion", method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ email, passwd: password, back: "my-account", SubmitLogin: "1", ajax: "true" }).toString()
+        });
+        let answer = null;
+        try { answer = JSON.parse(login.body); } catch { /* judged by the next request */ }
+        if (answer?.hasError) throw new Error("iCave refused the sign-in: " + decode((answer.errors || []).join(" ")) + ".");
+
+        const read = (offset, headers) => ask({ url: `${DATA}&limit=100&offset=${offset}`, method: "GET", headers });
+        // PLOC may keep the session by itself or not (undocumented): otherwise the cookies are sent by hand.
+        const names = Object.keys(cookies), byHand = { Cookie: names.map(k => k + "=" + cookies[k]).join("; ") };
+        let headers = {}, res = await read(0, headers), first = readAnswer(res.body || "");
+        if (!first && names.length) { headers = byHand; res = await read(0, headers); first = readAnswer(res.body || ""); }
+        if (!first) throw new Error(`PLOC could not stay signed in to iCave (sign-in ${login.status}, ${answer ? "accepted" : "unclear"}; cookies ${names.length}; list ${res.status}). Use "Signing in does not work?" below.`);
+        const pages = [first];
+        for (let offset = 100; offset < Number(first.total); offset += 100) {
+            progress(`Reading iCave: ${offset} of ${first.total} wines…`);
+            const page = readAnswer((await read(offset, headers)).body || "");
+            if (!page) throw new Error("iCave stopped answering. Nothing was changed.");
+            pages.push(page);
+        }
+        return readBook(pages);
     }
 
     // ---------- Matching with PLOC ----------
@@ -295,5 +332,5 @@
         }
     }
 
-    globalThis.IcaveSync = { norm, similarity, volume, decode, readRow, readAnswer, readBook, candidates, certain, match, parseSheet, rankSheets, goodSheet, wineData, plan, slotsOf, layout, apply };
+    globalThis.IcaveSync = { norm, similarity, volume, decode, readRow, readAnswer, readBook, readAccount, DATA, candidates, certain, match, parseSheet, rankSheets, goodSheet, wineData, plan, slotsOf, layout, apply };
 })();
