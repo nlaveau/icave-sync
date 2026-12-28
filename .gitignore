@@ -1,0 +1,5 @@
+test/
+*.json
+*.csv
+*.htm
+*_files/

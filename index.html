@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="ploc:name" content="iCave sync">
+<meta name="ploc:icon" content="wine-rack">
+<meta name="description" content="Makes a PLOC rack match the bottles you store at icave.eu. New wines are described with chaisdoeuvre.fr.">
+<meta name="author" content="nlaveau">
+<meta name="ploc:version" content="0.1.0">
+<meta name="ploc:category" content="cellar">
+<meta name="ploc:permissions" content="write">
+<title>iCave sync</title>
+<style>
+    :root { color-scheme: light dark; --bg: #f5f0eb; --card: #fff; --text: #2c2c2c; --muted: #6d6765; --accent: #7b2d42; --on-accent: #fff; --line: #e6dfda; --warn: #9a5b00; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #1c1a1b; --card: #2a2627; --text: #f1ecea; --muted: #a9a19e; --accent: #e08ca0; --on-accent: #1c1a1b; --line: #3f393a; --warn: #f0b45a; } }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { font: 16px/1.4 -apple-system, system-ui, Arial, sans-serif; margin: 0; padding: 16px; padding-bottom: calc(20px + env(safe-area-inset-bottom)); background: var(--bg); color: var(--text); }
+    main { max-width: 640px; margin: 0 auto; }
+    h1 { color: var(--accent); margin: 0 0 4px; font-size: 1.4rem; }
+    h2 { font-size: 1.05rem; margin: 0 0 10px; }
+    p { margin: 0 0 12px; }
+    .muted { color: var(--muted); font-size: .9rem; }
+    .warn { color: var(--warn); }
+    .card { background: var(--card); border-radius: 12px; padding: 16px; margin-top: 14px; box-shadow: 0 2px 6px rgba(0, 0, 0, .08); }
+    label { display: block; margin: 0 0 12px; font-size: .9rem; color: var(--muted); }
+    input, select, textarea { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 10px; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+    button { font: inherit; min-height: 44px; width: 100%; border: 0; border-radius: 8px; padding: 10px 16px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
+    button.plain { background: none; color: var(--accent); border: 1px solid var(--line); margin-top: 8px; }
+    button:disabled { opacity: .5; }
+    summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--accent); }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+    li:first-child { border-top: 0; }
+    .numbers { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 0 0 12px; }
+    .numbers dd { margin: 0; font-weight: 600; text-align: right; }
+    a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+    <h1>iCave sync</h1>
+    <p class="muted" id="status" role="status">Loading…</p>
+
+    <section class="card" id="start" hidden>
+        <label>Rack to keep in sync <select id="rack"></select></label>
+        <form id="login">
+            <label>iCave email <input id="email" type="email" autocomplete="username" required></label>
+            <label>iCave password <input id="password" type="password" autocomplete="current-password" required></label>
+            <p class="muted">Sent only to icave.eu, and never saved.</p>
+            <button type="submit">Read my iCave</button>
+        </form>
+        <details>
+            <summary>Signing in does not work?</summary>
+            <p class="muted">Sign in to icave.eu in a browser, open this address, save the page as a file (Ctrl+S on a computer), then choose that file here.</p>
+            <p><a id="address"></a></p>
+            <label>Saved file <input id="file" type="file"></label>
+            <button type="button" class="plain" id="usePasted">Use this file</button>
+        </details>
+    </section>
+
+    <section class="card" id="review" hidden>
+        <h2>Wines to check</h2>
+        <p class="muted" id="reviewText"></p>
+        <ul id="unsure"></ul>
+        <details id="sureBox"><summary id="sureTitle"></summary><ul id="sure"></ul></details>
+        <button type="button" id="toPreview">These are right: show the preview</button>
+    </section>
+
+    <section class="card" id="preview" hidden>
+        <h2>Preview</h2>
+        <dl class="numbers" id="numbers"></dl>
+        <p class="warn" id="alert" hidden></p>
+        <details><summary>Details</summary><ul id="details"></ul></details>
+        <button type="button" id="apply">Apply to PLOC</button>
+        <button type="button" class="plain" id="back">Back to the wines</button>
+    </section>
+
+    <section class="card" id="done" hidden>
+        <h2>Done</h2>
+        <p id="doneText"></p>
+        <button type="button" id="open">Open the rack</button>
+    </section>
+</main>
+<script src="core.js"></script>
+<script src="demo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
